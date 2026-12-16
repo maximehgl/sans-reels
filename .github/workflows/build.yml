@@ -1,0 +1,41 @@
+name: Compiler l'app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Préparer l'icône
+        run: |
+          D=Assets.xcassets/AppIcon.appiconset
+          mkdir -p "$D"
+          cp icon.png "$D/icon.png"
+          echo '{"info":{"author":"xcode","version":1}}' > Assets.xcassets/Contents.json
+          echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$D/Contents.json"
+      - name: Générer le projet Xcode
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Compiler (sans signature, SideStore signera)
+        run: |
+          xcodebuild -project SansReels.xcodeproj -scheme SansReels \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build
+      - name: Créer l'IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SansReels.app Payload/
+          test -f Payload/SansReels.app/sans-reels.js
+          zip -qry SansReels.ipa Payload
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" SansReels.ipa --title "Build ${{ github.run_number }}" --notes "IPA non signé, à installer avec SideStore."
