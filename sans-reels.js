@@ -12,6 +12,9 @@
     body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
     input, textarea, [contenteditable="true"], [contenteditable="true"] * { -webkit-user-select: text !important; user-select: text !important; }
 
+    /* Derrière la page : même couleur que l'en-tête, pour ne rien voir de noir en tirant le fil */
+    html[data-sr-fond][data-sr-page="accueil"], html[data-sr-fond][data-sr-page="accueil"] body { background-color: var(--sr-fond) !important; }
+
     /* Onglet Reels du menu + onglet Reels des profils */
     a[href="/reels/"], a[href$="/reels/"] { display: none !important; }
 
@@ -67,16 +70,29 @@
       /^(next|suivant|go back|retour|revenir|précédent)\b/i.test(b.getAttribute('aria-label')));
   }
 
+  const idDecide = new WeakMap();
+  let dernierDefilement = 0;
+
   function trierArticle(article) {
     const id = identifiant(article);
+    // Décidé avant que le lien du post n'apparaisse : on garde la décision.
+    if (id && article.dataset.sr && idDecide.get(article) === null) {
+      decisions.set(id, article.dataset.sr);
+      idDecide.set(article, id);
+    }
     let decision = id ? decisions.get(id) : undefined;
     if (!decision) {
       const reel = article.querySelector('a[href*="/reel/"]') ||
         (MASQUER_VIDEOS_DU_FIL && article.querySelector('video'));
       if (reel && !estCarrousel(article)) {
-        // Pas encore à l'écran : on réduit. Déjà visible : on couvre sans changer la taille.
-        decision = article.getBoundingClientRect().top >= innerHeight ? 'reduit' : 'couvert';
+        // Pas encore à l'écran, ou visible sans défilement en cours : on réduit tout de suite.
+        // Sinon on couvre sans changer la taille, et on réduit à l'arrêt du défilement.
+        const haut = article.getBoundingClientRect().top;
+        const immobile = !doigtPose && Date.now() - dernierDefilement > 250;
+        decision = haut >= innerHeight || (immobile && haut >= 0) ? 'reduit' : 'couvert';
         if (id) decisions.set(id, decision);
+        idDecide.set(article, id);
+        if (decision === 'couvert') programmerReduction();
       }
     }
     if (decision) {
@@ -115,23 +131,30 @@
     if (e.target instanceof Element && e.target.closest('article[data-sr]')) e.target.pause();
   }, true);
 
-  // Un Reel couvert garde sa hauteur tant qu'il est visible. Une fois sorti de l'écran et le
-  // défilement arrêté, on le réduit en gardant les posts visibles exactement à leur place.
+  // Un Reel couvert garde sa hauteur pendant le défilement. À l'arrêt, on le réduit sans
+  // déplacer ce qui est au-dessus, ou le post suivant si son début est déjà passé.
   let doigtPose = false;
   let repos = 0;
-  function reduireHorsEcran() {
+  function reduireCouverts() {
     if (doigtPose || typeDePage(location.pathname) !== 'accueil') return;
-    const caches = [...document.querySelectorAll('article[data-sr="couvert"]')].filter((a) => {
-      const r = a.getBoundingClientRect();
-      return r.bottom <= 0 || r.top >= innerHeight;
-    });
+    const caches = [...document.querySelectorAll('article[data-sr="couvert"]')];
     if (!caches.length) return;
-    const repere = [...document.querySelectorAll('article')].find((a) => {
+    const visibles = [...document.querySelectorAll('article')].filter((a) => {
       const r = a.getBoundingClientRect();
       return r.bottom > 0 && r.top < innerHeight;
     });
-    if (!repere) return;
-    const avant = repere.getBoundingClientRect().top;
+    if (!visibles.length) return;
+    let repere = visibles[0];
+    let avant = repere.getBoundingClientRect().top;
+    if (repere.dataset.sr === 'couvert' && avant < 0) {
+      const suivant = visibles.find((a) => !a.dataset.sr);
+      if (suivant) {
+        repere = suivant;
+        avant = repere.getBoundingClientRect().top;
+      } else {
+        avant = 56; // juste sous l'en-tête
+      }
+    }
     caches.forEach((a) => {
       const id = identifiant(a);
       if (id) decisions.set(id, 'reduit');
@@ -139,12 +162,16 @@
     });
     const ecart = repere.getBoundingClientRect().top - avant;
     if (Math.abs(ecart) > 0.5) (zoneDefilante(repere) || document.scrollingElement).scrollTop += ecart;
+    window.dispatchEvent(new Event('scroll')); // Instagram charge la suite si l'écran s'est vidé
   }
   function programmerReduction() {
     clearTimeout(repos);
-    repos = setTimeout(reduireHorsEcran, 250);
+    repos = setTimeout(reduireCouverts, 250);
   }
-  document.addEventListener('scroll', programmerReduction, { capture: true, passive: true });
+  document.addEventListener('scroll', () => {
+    dernierDefilement = Date.now();
+    programmerReduction();
+  }, { capture: true, passive: true });
 
   // ---- Reel ouvert (par exemple reçu en message) : on le regarde, sans passer au suivant ----
   let venuDesMessages = false;
@@ -301,15 +328,21 @@
   function habillerAppli() {
     if (!document.body) return;
     if (!pret) {
-      if (!document.querySelector('article, main a, main input, form input')) return;
+      const attendu = typeDePage(location.pathname) === 'accueil' ? 'article, input' : 'main a, input';
+      if (!document.querySelector(attendu) && !(tours > 12 && document.querySelector('main a, button'))) return;
       pret = true;
       versAppli({ type: 'pret' });
     }
+    if (doigtPose || scrollY < 0) return; // page tirée : couleurs faussées
     const haut = couleurEn(1);
     const bas = couleurEn(innerHeight - 2);
     const cle = JSON.stringify([haut, bas]);
     if (!haut || !bas || cle === dernieresCouleurs) return;
     dernieresCouleurs = cle;
+    if (typeDePage(location.pathname) === 'accueil') {
+      document.documentElement.style.setProperty('--sr-fond', 'rgb(' + haut.join(',') + ')');
+      document.documentElement.dataset.srFond = '';
+    }
     versAppli({ type: 'couleurs', haut, bas });
   }
 
@@ -347,6 +380,7 @@
     if (chemin !== dernierChemin) {
       venuDesMessages = dernierChemin !== null && typeDePage(dernierChemin) === 'messages';
       dernierChemin = chemin;
+      versAppli({ type: 'page', page: typeDePage(chemin) });
       trierFil();
     }
     const page = typeDePage(chemin);

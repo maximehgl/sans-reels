@@ -12,6 +12,11 @@ final class WebViewController: UIViewController {
     private var statusBarStyle: UIStatusBarStyle = .default
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+    private let refreshPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    private var snapshot: UIView?
+    private var canRefresh = true
+    private var isArmed = false
+    private var isRefreshing = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyle }
 
@@ -45,11 +50,19 @@ final class WebViewController: UIViewController {
         webView.underPageBackgroundColor = .systemBackground
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
-        let refresh = UIRefreshControl()
-        refresh.addTarget(self, action: #selector(reloadPage), for: .valueChanged)
-        webView.scrollView.refreshControl = refresh
+        webView.scrollView.alwaysBounceVertical = true
+        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handlePull(_:)))
 
-        for subview in [topBand, bottomBand, webView!] {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        spinner.center = CGPoint(x: 20, y: 20)
+        refreshPill.contentView.addSubview(spinner)
+        refreshPill.layer.cornerRadius = 20
+        refreshPill.clipsToBounds = true
+        refreshPill.alpha = 0
+        refreshPill.isUserInteractionEnabled = false
+
+        for subview in [topBand, bottomBand, webView!, refreshPill] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -59,6 +72,10 @@ final class WebViewController: UIViewController {
             webView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            refreshPill.widthAnchor.constraint(equalToConstant: 40),
+            refreshPill.heightAnchor.constraint(equalToConstant: 40),
+            refreshPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            refreshPill.topAnchor.constraint(equalTo: safe.topAnchor, constant: 52),
             topBand.topAnchor.constraint(equalTo: view.topAnchor),
             topBand.bottomAnchor.constraint(equalTo: safe.topAnchor),
             topBand.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -119,8 +136,58 @@ final class WebViewController: UIViewController {
         }
     }
 
+    /// Tirer pour actualiser, sans décaler la page comme le fait UIRefreshControl.
+    @objc private func handlePull(_ pan: UIPanGestureRecognizer) {
+        guard canRefresh, !isRefreshing else { return }
+        let pulled = -webView.scrollView.contentOffset.y
+        switch pan.state {
+        case .changed:
+            refreshPill.alpha = min(max((pulled - 20) / 70, 0), 1)
+            if pulled > 90, !isArmed {
+                isArmed = true
+                lightImpact.impactOccurred()
+            } else if pulled < 70 {
+                isArmed = false
+            }
+        case .ended where isArmed:
+            isArmed = false
+            refreshPage()
+        case .ended, .cancelled, .failed:
+            isArmed = false
+            UIView.animate(withDuration: 0.2) { self.refreshPill.alpha = 0 }
+        default:
+            break
+        }
+    }
+
+    /// L'ancienne page reste affichée (en image) jusqu'à ce que la nouvelle soit prête.
+    private func refreshPage() {
+        isRefreshing = true
+        refreshPill.alpha = 1
+        // Laisse la page revenir à sa place avant de la photographier.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            if let image = self.webView.snapshotView(afterScreenUpdates: false) {
+                image.frame = self.webView.frame
+                self.view.insertSubview(image, belowSubview: self.refreshPill)
+                self.snapshot = image
+            }
+            self.reloadPage()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.endRefreshing() }
+    }
+
     private func endRefreshing() {
-        webView.scrollView.refreshControl?.endRefreshing()
+        guard isRefreshing else { return }
+        isRefreshing = false
+        let image = snapshot
+        snapshot = nil
+        UIView.animate(withDuration: 0.25, animations: {
+            image?.alpha = 0
+            self.refreshPill.alpha = 0
+        }, completion: { _ in
+            image?.removeFromSuperview()
+        })
     }
 
     private func showLoadError(_ error: Error) {
@@ -160,6 +227,10 @@ extension WebViewController: WKScriptMessageHandler {
         switch type {
         case "pret":
             hideSplash()
+            endRefreshing()
+        case "page":
+            let page = body["page"] as? String
+            canRefresh = page == "accueil" || page == "autre"
         case "vibration":
             (body["force"] as? String == "moyenne" ? mediumImpact : lightImpact).impactOccurred()
         case "couleurs":
@@ -207,10 +278,6 @@ extension WebViewController: WKNavigationDelegate {
             return
         }
         decisionHandler(.allow)
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        endRefreshing()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
