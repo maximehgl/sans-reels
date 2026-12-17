@@ -24,6 +24,7 @@ final class WebViewController: UIViewController {
     private var touch: (previous: Bool, next: Bool, barHeight: CGFloat)?
     private var direction: CGFloat = 1 // 1 : onglet suivant, -1 : précédent
     private var neighbor: UIView? // l'onglet d'à côté, pendant le geste
+    private var isWaitingForScript = false
     private var barStrip: UIView? // la barre du bas, qui ne bouge pas
     private var tabImages: [Int: UIView] = [:] // dernière image de chaque onglet
 
@@ -62,6 +63,7 @@ final class WebViewController: UIViewController {
         webView.scrollView.alwaysBounceVertical = true
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handlePull(_:)))
         tabPan.maximumNumberOfTouches = 1
+        tabPan.cancelsTouchesInView = false
         tabPan.delegate = self
         webView.addGestureRecognizer(tabPan)
 
@@ -133,10 +135,16 @@ final class WebViewController: UIViewController {
     @objc private func handleTabPan(_ pan: UIPanGestureRecognizer) {
         let width = webView.bounds.width
         switch pan.state {
-        case .began:
-            beginTabSwipe(forward: pan.velocity(in: view).x < 0)
-        case .changed:
-            moveTabs(to: pan.translation(in: view).x)
+        case .began, .changed:
+            let x = pan.translation(in: view).x
+            if neighbor == nil, isWaitingForScript, let touch {
+                // Le script vient de répondre : ce toucher peut-il changer d'onglet ?
+                isWaitingForScript = false
+                let forward = (abs(x) > 1 ? x : pan.velocity(in: view).x) < 0
+                let isAllowed = forward ? touch.next : touch.previous
+                if isAllowed { beginTabSwipe(forward: forward) }
+            }
+            if neighbor != nil { moveTabs(to: x) }
         case .ended:
             let distance = -direction * pan.translation(in: view).x
             let speed = -direction * pan.velocity(in: view).x
@@ -386,9 +394,12 @@ extension WebViewController: UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tabPan else { return true }
-        guard currentTab >= 0, neighbor == nil, !isRefreshing, let touch else { return false }
+        guard currentTab >= 0, neighbor == nil, !isRefreshing else { return false }
         let velocity = tabPan.velocity(in: view)
         guard abs(velocity.x) > abs(velocity.y) * 1.4 else { return false }
+        isWaitingForScript = true
+        // Sur une page chargée, la réponse du script peut arriver juste après : on l'attend.
+        guard let touch else { return true }
         return velocity.x < 0 ? touch.next : touch.previous
     }
 

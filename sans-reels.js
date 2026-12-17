@@ -358,14 +358,33 @@
   };
 
   // ---- Gestes et vibrations ----
-  function zoneHorizontale(cible) {
-    const article = cible.closest('article');
-    if (article && estCarrousel(article)) return true;
+  // Bande qui défile sur le côté (stories, notes…). Un grand bloc n'en est pas une : c'est la page.
+  function bandeHorizontale(cible) {
     for (let p = cible; p && p !== document.body; p = p.parentElement) {
-      if (p.scrollWidth > p.clientWidth + 5 && /auto|scroll/.test(getComputedStyle(p).overflowX)) return true;
+      if (p.clientHeight < innerHeight * 0.5 && p.scrollWidth > p.clientWidth + 5 &&
+          /auto|scroll/.test(getComputedStyle(p).overflowX)) return true;
     }
     return false;
   }
+
+  // Photos d'un carrousel sous le doigt : 'milieu', 'derniere', ou null si on touche le reste du post.
+  function photosSous(cible, y) {
+    const article = cible.closest('article');
+    if (!article || !estCarrousel(article)) return null;
+    const boutons = [...article.querySelectorAll('button[aria-label]')].filter((b) =>
+      /^(next|suivant|go back|retour|revenir|précédent)\b/i.test(b.getAttribute('aria-label')));
+    let r = [...article.querySelectorAll('li[style*="translateX"]')]
+      .map((li) => li.getBoundingClientRect()).find((q) => q.height > 150);
+    for (let p = boutons[0]; !r && p && p !== article; p = p.parentElement) {
+      const q = p.getBoundingClientRect();
+      if (q.height > 150) r = q;
+    }
+    if (r && (y < r.top || y > r.bottom)) return null;
+    const derniere = boutons.length && !boutons.some((b) => /^(next|suivant)\b/i.test(b.getAttribute('aria-label')));
+    return derniere ? 'derniere' : 'milieu';
+  }
+
+  let bordPris = null; // départ d'un geste parti du bord, par-dessus des photos
 
   let glisse = null;
   let dernierTap = { t: 0, x: 0, y: 0 };
@@ -375,19 +394,37 @@
     if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
     const { clientX: x, clientY: y } = e.touches[0];
     glisse = { x, y, t: Date.now() };
+    bordPris = null;
 
     // Prévient l'appli si ce toucher peut faire glisser vers un autre onglet.
     const onglet = ongletCourant();
     if (onglet < 0) return;
-    const libre = !e.target.closest('[role="dialog"], input, textarea') && !zoneHorizontale(e.target) && !lecteurReels();
+    const libre = !e.target.closest('[role="dialog"], input, textarea') && !lecteurReels();
+    const photos = photosSous(e.target, y);
+    const bande = bandeHorizontale(e.target);
+    // Depuis le bord de l'écran, on change toujours d'onglet, même sur des photos ou les stories.
+    const versPrecedent = libre && onglet > 0 && (x < 32 || (!bande && !photos));
+    const versSuivant = libre && onglet < ONGLETS.length - 1 && !!hrefOnglet(onglet + 1) &&
+      (x > innerWidth - 32 || (!bande && photos !== 'milieu'));
+    if ((photos || bande) && ((x < 32 && versPrecedent) || (x > innerWidth - 32 && versSuivant))) bordPris = { x, y };
     const b = barre();
     versAppli({
       type: 'toucher',
-      precedent: libre && onglet > 0,
-      suivant: libre && onglet < ONGLETS.length - 1 && !!hrefOnglet(onglet + 1),
+      precedent: versPrecedent,
+      suivant: versSuivant,
       barre: b ? Math.max(0, innerHeight - b.getBoundingClientRect().top) : 0,
     });
   }, { capture: true, passive: true });
+
+  // Les photos ne doivent pas défiler en même temps que l'onglet.
+  document.addEventListener('touchmove', (e) => {
+    if (!bordPris || e.touches.length !== 1) return;
+    const dx = Math.abs(e.touches[0].clientX - bordPris.x);
+    const dy = Math.abs(e.touches[0].clientY - bordPris.y);
+    if (dx <= dy) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopImmediatePropagation();
+  }, { capture: true, passive: false });
 
   document.addEventListener('touchend', (e) => {
     doigtPose = e.touches.length > 0;
