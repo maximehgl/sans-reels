@@ -249,6 +249,114 @@
     e.stopImmediatePropagation();
   }, { capture: true, passive: false });
 
+  // ---- Onglets : même ordre que l'appli Instagram, sans les Reels ----
+  // Le geste est suivi par l'appli, qui appelle ensuite srAllerOnglet.
+  const ONGLETS = ['/', '/direct/inbox/', '/explore/', 'profil'];
+  let profil = null;
+  try { profil = localStorage.getItem('sr-profil'); } catch (e) { /* stockage indisponible */ }
+
+  function hrefOnglet(i) {
+    return ONGLETS[i] === 'profil' ? profil : ONGLETS[i];
+  }
+
+  function ongletCourant() {
+    return ONGLETS.findIndex((_, i) => hrefOnglet(i) === location.pathname);
+  }
+
+  // Barre du bas : le plus petit bloc qui contient Accueil, Recherche et Messages.
+  function barre() {
+    for (const lien of document.querySelectorAll('a[href="/explore/"]')) {
+      for (let p = lien.parentElement; p && p !== document.body; p = p.parentElement) {
+        if (!p.querySelector('a[href="/"]') || !p.querySelector('a[href^="/direct/"]')) continue;
+        const r = p.getBoundingClientRect();
+        if (r.height > 0 && r.height < 120 && r.bottom > innerHeight - 60) return p;
+        break;
+      }
+    }
+    return null;
+  }
+
+  function rangerBarre() {
+    const b = barre();
+    if (!b) return;
+    const liens = [...b.querySelectorAll('a[href]')].map((a) => a.getAttribute('href'));
+    const moi = liens.filter((h) => /^\/[\w.]+\/$/.test(h) && h !== '/explore/' && h !== '/reels/').pop();
+    if (moi && moi !== profil) {
+      profil = moi;
+      try { localStorage.setItem('sr-profil', moi); } catch (e) { /* stockage indisponible */ }
+    }
+    if (!/flex|grid/.test(getComputedStyle(b).display)) return;
+    for (const bloc of b.children) {
+      const contient = (h) => bloc.matches('a[href^="' + h + '"]') || !!bloc.querySelector('a[href^="' + h + '"]');
+      const rang = contient('/direct/') ? 1 : contient('/explore/') ? 2 : profil && contient(profil) ? 3
+        : bloc.matches('a[href="/"]') || bloc.querySelector('a[href="/"]') ? 0 : -1;
+      if (contient('/reels/')) bloc.style.setProperty('display', 'none', 'important'); // plus de trou à sa place
+      else if (rang >= 0 && bloc.style.order !== String(rang)) bloc.style.order = String(rang);
+    }
+  }
+
+  function contenuPret(i) {
+    if (i === 0) return !!document.querySelector('article');
+    if (i === 1) return document.images.length >= 4;
+    return !!document.querySelector('main img');
+  }
+
+  // L'écran Messages n'a pas de barre du bas : on revient d'abord en arrière pour la retrouver.
+  // Le trajet est noté, au cas où la page se rechargerait en route.
+  let trajet = null; // { i, debut, arrivee, recul, reculs, clic }
+  function noterTrajet() {
+    try {
+      if (trajet) sessionStorage.setItem('sr-trajet', JSON.stringify(trajet));
+      else sessionStorage.removeItem('sr-trajet');
+    } catch (e) { /* stockage indisponible */ }
+  }
+
+  function suivreTrajet() {
+    if (!trajet) return;
+    const { i } = trajet;
+    const t = Date.now();
+    if (ongletCourant() === i) {
+      if (!trajet.arrivee) trajet.arrivee = t;
+      const depuis = t - trajet.arrivee;
+      if ((depuis > 80 && contenuPret(i)) || depuis > 900) {
+        trajet = null;
+        noterTrajet();
+        versAppli({ type: 'arrive' });
+        return;
+      }
+    } else if (!trajet.clic) {
+      const b = barre();
+      const lien = b && b.querySelector('a[href' + (i === 1 ? '^' : '') + '="' + hrefOnglet(i) + '"]');
+      if (lien) {
+        trajet.clic = true;
+        noterTrajet();
+        lien.click();
+      } else if (trajet.reculs < 3 && history.length > 1 && t - trajet.recul > 350) {
+        trajet.recul = t;
+        trajet.reculs++;
+        noterTrajet();
+        history.back();
+      } else if (t - trajet.debut > 1500) {
+        trajet.clic = true;
+        noterTrajet();
+        location.assign(hrefOnglet(i));
+      }
+    } else if (t - trajet.debut > 5000) {
+      trajet = null;
+      noterTrajet();
+      versAppli({ type: 'arrive' });
+      return;
+    }
+    setTimeout(suivreTrajet, 40);
+  }
+
+  window.srAllerOnglet = (i) => {
+    if (!hrefOnglet(i)) { versAppli({ type: 'arrive' }); return; }
+    trajet = { i, debut: Date.now(), arrivee: 0, recul: 0, reculs: 0, clic: false };
+    noterTrajet();
+    suivreTrajet();
+  };
+
   // ---- Gestes et vibrations ----
   function zoneHorizontale(cible) {
     const article = cible.closest('article');
@@ -266,10 +374,19 @@
     glisse = null;
     if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
     const { clientX: x, clientY: y } = e.touches[0];
-    const bord = x < 24 || x > innerWidth - 24; // réservé aux gestes d'iOS
-    const possible = !bord && typeDePage(location.pathname) === 'accueil' &&
-      !e.target.closest('[role="dialog"], input, textarea') && !zoneHorizontale(e.target);
-    glisse = { x, y, t: Date.now(), possible };
+    glisse = { x, y, t: Date.now() };
+
+    // Prévient l'appli si ce toucher peut faire glisser vers un autre onglet.
+    const onglet = ongletCourant();
+    if (onglet < 0) return;
+    const libre = !e.target.closest('[role="dialog"], input, textarea') && !zoneHorizontale(e.target) && !lecteurReels();
+    const b = barre();
+    versAppli({
+      type: 'toucher',
+      precedent: libre && onglet > 0,
+      suivant: libre && onglet < ONGLETS.length - 1 && !!hrefOnglet(onglet + 1),
+      barre: b ? Math.max(0, innerHeight - b.getBoundingClientRect().top) : 0,
+    });
   }, { capture: true, passive: true });
 
   document.addEventListener('touchend', (e) => {
@@ -282,14 +399,6 @@
     const dx = x - debut.x;
     const dy = Math.abs(y - debut.y);
     const t = Date.now();
-
-    // Accueil : glisser vers la gauche ouvre les messages.
-    if (debut.possible && dx < -80 && dy < 50 && t - debut.t < 600) {
-      const lien = document.querySelector('a[href^="/direct/"]');
-      versAppli({ type: 'vibration', force: 'legere' });
-      if (lien) lien.click(); else location.assign('/direct/inbox/');
-      return;
-    }
 
     // Double tap pour aimer.
     if (Math.abs(dx) > 10 || dy > 10 || t - debut.t > 250) return;
@@ -431,7 +540,7 @@
     if (chemin !== dernierChemin) {
       venuDesMessages = dernierChemin !== null && typeDePage(dernierChemin) === 'messages';
       dernierChemin = chemin;
-      versAppli({ type: 'page', page: typeDePage(chemin) });
+      versAppli({ type: 'page', page: typeDePage(chemin), onglet: ongletCourant() });
       trierFil();
     }
     const page = typeDePage(chemin);
@@ -465,6 +574,7 @@
     if (pageModifiee && (tours < 20 || tours % 5 === 0)) {
       pageModifiee = false;
       masquerBandeauxApp();
+      rangerBarre();
     }
     if (tours < 20 || tours % 2 === 0) habillerAppli();
     tours++;
@@ -473,4 +583,12 @@
   tick();
   // Instagram change de page sans recharger : on surveille l'adresse.
   setInterval(tick, 300);
+
+  try {
+    const note = JSON.parse(sessionStorage.getItem('sr-trajet'));
+    if (note && Date.now() - note.debut < 5000) {
+      trajet = note;
+      suivreTrajet();
+    }
+  } catch (e) { /* pas de trajet en cours */ }
 })();

@@ -18,6 +18,15 @@ final class WebViewController: UIViewController {
     private var isArmed = false
     private var isRefreshing = false
 
+    // Glisser entre les onglets
+    private lazy var tabPan = UIPanGestureRecognizer(target: self, action: #selector(handleTabPan(_:)))
+    private var tab = -1
+    private var touch: (previous: Bool, next: Bool, barHeight: CGFloat)?
+    private var direction: CGFloat = 1 // 1 : onglet suivant, -1 : précédent
+    private var neighbor: UIView? // l'onglet d'à côté, pendant le geste
+    private var barStrip: UIView? // la barre du bas, qui ne bouge pas
+    private var tabImages: [Int: UIView] = [:] // dernière image de chaque onglet
+
     override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyle }
 
     override func viewDidLoad() {
@@ -52,6 +61,9 @@ final class WebViewController: UIViewController {
 
         webView.scrollView.alwaysBounceVertical = true
         webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(handlePull(_:)))
+        tabPan.maximumNumberOfTouches = 1
+        tabPan.delegate = self
+        webView.addGestureRecognizer(tabPan)
 
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.startAnimating()
@@ -116,6 +128,108 @@ final class WebViewController: UIViewController {
         })
     }
 
+    // MARK: - Onglets
+
+    @objc private func handleTabPan(_ pan: UIPanGestureRecognizer) {
+        let width = webView.bounds.width
+        switch pan.state {
+        case .began:
+            beginTabSwipe(forward: pan.velocity(in: view).x < 0)
+        case .changed:
+            moveTabs(to: pan.translation(in: view).x)
+        case .ended:
+            let distance = -direction * pan.translation(in: view).x
+            let speed = -direction * pan.velocity(in: view).x
+            let completes = speed > 500 || (distance > width * 0.35 && speed > -100)
+            completes ? finishTabSwipe() : cancelTabSwipe()
+        case .cancelled, .failed:
+            cancelTabSwipe()
+        default:
+            break
+        }
+    }
+
+    private func beginTabSwipe(forward: Bool) {
+        // Arrête un défilement vertical qui aurait commencé en même temps.
+        webView.scrollView.panGestureRecognizer.isEnabled = false
+        webView.scrollView.panGestureRecognizer.isEnabled = true
+        direction = forward ? 1 : -1
+        tabImages[tab] = webView.snapshotView(afterScreenUpdates: false)
+
+        let page = UIView(frame: webView.frame)
+        page.backgroundColor = view.backgroundColor
+        page.clipsToBounds = true
+        if let image = tabImages[tab + Int(direction)] {
+            image.frame = page.bounds
+            page.addSubview(image)
+        }
+        view.insertSubview(page, belowSubview: refreshPill)
+        neighbor = page
+
+        let height = touch?.barHeight ?? 0
+        if height > 0, height < 120 {
+            let area = CGRect(x: 0, y: webView.bounds.height - height, width: webView.bounds.width, height: height)
+            if let strip = webView.resizableSnapshotView(from: area, afterScreenUpdates: false, withCapInsets: .zero) {
+                strip.frame = area.offsetBy(dx: webView.frame.minX, dy: webView.frame.minY)
+                view.insertSubview(strip, aboveSubview: page)
+                barStrip = strip
+            }
+        }
+        moveTabs(to: 0)
+    }
+
+    private func moveTabs(to x: CGFloat) {
+        let width = webView.bounds.width
+        let offset = direction > 0 ? min(max(x, -width), 0) : max(min(x, width), 0)
+        webView.transform = CGAffineTransform(translationX: offset, y: 0)
+        neighbor?.transform = CGAffineTransform(translationX: offset + direction * width, y: 0)
+    }
+
+    private func finishTabSwipe() {
+        guard let page = neighbor else { return }
+        lightImpact.impactOccurred()
+        let target = tab + Int(direction)
+        // La page commence à changer pendant la fin de l'animation.
+        webView.evaluateJavaScript("srAllerOnglet(\(target))", in: nil, in: .defaultClient)
+        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut, animations: {
+            self.moveTabs(to: -self.direction * self.webView.bounds.width)
+        }, completion: { _ in
+            self.webView.transform = .identity // cachée derrière l'image jusqu'à « arrive »
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { [weak self, weak page] in
+            if let self, let page, self.neighbor === page { self.revealTab() }
+        }
+    }
+
+    private func cancelTabSwipe() {
+        guard let page = neighbor else { return }
+        let strip = barStrip
+        UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseOut, animations: {
+            self.moveTabs(to: 0)
+        }, completion: { _ in
+            self.webView.transform = .identity
+            page.removeFromSuperview()
+            strip?.removeFromSuperview()
+            self.neighbor = nil
+            self.barStrip = nil
+        })
+    }
+
+    /// Le nouvel onglet est prêt : l'image laisse la place à la vraie page.
+    private func revealTab() {
+        guard let page = neighbor else { return }
+        let strip = barStrip
+        barStrip = nil
+        UIView.animate(withDuration: 0.18, delay: 0.1, animations: {
+            page.alpha = 0
+            strip?.alpha = 0
+        }, completion: { _ in
+            page.removeFromSuperview()
+            strip?.removeFromSuperview()
+            self.neighbor = nil
+        })
+    }
+
     private func applyColors(top: UIColor, bottom: UIColor) {
         topBand.backgroundColor = top
         bottomBand.backgroundColor = bottom
@@ -138,7 +252,7 @@ final class WebViewController: UIViewController {
 
     /// Tirer pour actualiser, sans décaler la page comme le fait UIRefreshControl.
     @objc private func handlePull(_ pan: UIPanGestureRecognizer) {
-        guard canRefresh, !isRefreshing else { return }
+        guard canRefresh, !isRefreshing, neighbor == nil else { return }
         let pulled = -webView.scrollView.contentOffset.y
         switch pan.state {
         case .changed:
@@ -231,6 +345,17 @@ extension WebViewController: WKScriptMessageHandler {
         case "page":
             let page = body["page"] as? String
             canRefresh = page == "accueil" || page == "autre"
+            tab = body["onglet"] as? Int ?? -1
+            // Sur un onglet, glisser change d'onglet. Ailleurs (conversation, post…), ça revient en arrière.
+            webView.allowsBackForwardNavigationGestures = tab < 0
+        case "toucher":
+            touch = (
+                previous: body["precedent"] as? Bool ?? false,
+                next: body["suivant"] as? Bool ?? false,
+                barHeight: CGFloat(body["barre"] as? Double ?? 0)
+            )
+        case "arrive":
+            revealTab()
         case "tirage": // liste des messages : le script suit le doigt
             guard !isRefreshing, let progress = body["avance"] as? Double else { return }
             UIView.animate(withDuration: progress == 0 ? 0.2 : 0.05) { self.refreshPill.alpha = progress }
@@ -250,6 +375,28 @@ extension WebViewController: WKScriptMessageHandler {
         guard let rgb = value as? [NSNumber], rgb.count == 3 else { return nil }
         let parts = rgb.map { CGFloat(truncating: $0) / 255 }
         return UIColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+    }
+}
+
+extension WebViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        self.touch = nil // le script dira si ce toucher peut changer d'onglet
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tabPan else { return true }
+        guard tab >= 0, neighbor == nil, !isRefreshing, let touch else { return false }
+        let velocity = tabPan.velocity(in: view)
+        guard abs(velocity.x) > abs(velocity.y) * 1.4 else { return false }
+        return velocity.x < 0 ? touch.next : touch.previous
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 
