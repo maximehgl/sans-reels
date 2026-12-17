@@ -11,14 +11,15 @@ targets:
       - WebViewController.swift
       - path: sans-reels.js
         buildPhase: resources
-      - Assets.xcassets # créé par le workflow à partir de icon.png
+      - Assets.xcassets # créé par le workflow à partir de icon.png et logo.png
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Sans Reels
-        CFBundleShortVersionString: "1.0"
+        CFBundleDisplayName: Insta without reels
+        CFBundleShortVersionString: "2.0"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIImageName: Logo
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Pour prendre une photo ou une vidéo à publier.
