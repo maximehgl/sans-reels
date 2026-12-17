@@ -16,6 +16,10 @@ jobs:
           D=Assets.xcassets/AppIcon.appiconset
           mkdir -p "$D"
           cp icon.png "$D/icon.png"
+          L=Assets.xcassets/Logo.imageset
+          mkdir -p "$L"
+          cp logo.png "$L/logo.png"
+          echo '{"images":[{"filename":"logo.png","idiom":"universal","scale":"3x"}],"info":{"author":"xcode","version":1}}' > "$L/Contents.json"
           echo '{"info":{"author":"xcode","version":1}}' > Assets.xcassets/Contents.json
           echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$D/Contents.json"
       - name: Générer le projet Xcode
@@ -28,7 +32,7 @@ jobs:
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} build
+            CURRENT_PROJECT_VERSION=$((10 + ${{ github.run_number }})) build
       - name: Créer l'IPA
         run: |
           mkdir -p Payload
