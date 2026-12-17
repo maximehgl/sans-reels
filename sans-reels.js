@@ -13,7 +13,7 @@
     input, textarea, [contenteditable="true"], [contenteditable="true"] * { -webkit-user-select: text !important; user-select: text !important; }
 
     /* Derrière la page : même couleur que l'en-tête, pour ne rien voir de noir en tirant le fil */
-    html[data-sr-fond][data-sr-page="accueil"], html[data-sr-fond][data-sr-page="accueil"] body { background-color: var(--sr-fond) !important; }
+    html[data-sr-fond]:is([data-sr-page="accueil"], [data-sr-page="messages"]), html[data-sr-fond]:is([data-sr-page="accueil"], [data-sr-page="messages"]) body { background-color: var(--sr-fond) !important; }
 
     /* Onglet Reels du menu + onglet Reels des profils */
     a[href="/reels/"], a[href$="/reels/"] { display: none !important; }
@@ -302,6 +302,55 @@
   }, { capture: true, passive: true });
   document.addEventListener('touchcancel', () => { doigtPose = false; glisse = null; }, { capture: true, passive: true });
 
+  // ---- Liste des messages : tirer pour actualiser ----
+  // La liste défile dans sa propre zone, que l'appli ne voit pas : on suit le doigt ici.
+  // Pas dans une conversation, où l'on remonte souvent vers les anciens messages.
+  function listeMessages() {
+    return /^\/direct\/(?!t\/)/.test(location.pathname);
+  }
+
+  function toutEnHaut(cible) {
+    if (scrollY > 0) return false;
+    for (let p = cible; p && p !== document.body; p = p.parentElement) {
+      if (p.scrollTop > 0) return false;
+    }
+    return true;
+  }
+
+  const DISTANCE = 150;
+  let tirage = null; // { x, y, avance }
+  document.addEventListener('touchstart', (e) => {
+    tirage = null;
+    if (e.touches.length !== 1 || !(e.target instanceof Element) || !listeMessages()) return;
+    if (e.target.closest('[role="dialog"], input, textarea') || lecteurReels() || !toutEnHaut(e.target)) return;
+    tirage = { x: e.touches[0].clientX, y: e.touches[0].clientY, avance: 0 };
+  }, { capture: true, passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!tirage) return;
+    const dx = Math.abs(e.touches[0].clientX - tirage.x);
+    const dy = e.touches[0].clientY - tirage.y;
+    if (e.touches.length !== 1 || (tirage.avance === 0 && (dy < -5 || (dx > 10 && dx > dy)))) {
+      finirTirage(false);
+      return;
+    }
+    const avance = Math.round(Math.min(Math.max((dy - 20) / (DISTANCE - 20), 0), 1) * 20) / 20;
+    if (avance === tirage.avance) return;
+    if (avance === 1) versAppli({ type: 'vibration', force: 'legere' });
+    tirage.avance = avance;
+    versAppli({ type: 'tirage', avance });
+  }, { capture: true, passive: true });
+
+  function finirTirage(lache) {
+    if (!tirage) return;
+    const { avance } = tirage;
+    tirage = null;
+    if (lache && avance === 1) versAppli({ type: 'actualiser' });
+    else if (avance > 0) versAppli({ type: 'tirage', avance: 0 });
+  }
+  document.addEventListener('touchend', () => finirTirage(true), { capture: true, passive: true });
+  document.addEventListener('touchcancel', () => finirTirage(false), { capture: true, passive: true });
+
   const ACTIONS = /^(j.aime|je n.aime plus|like|unlike|enregistrer|supprimer|save|remove|republier|repost)/i;
   document.addEventListener('click', (e) => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
@@ -329,7 +378,9 @@
     if (!document.body) return;
     if (!pret) {
       const attendu = typeDePage(location.pathname) === 'accueil' ? 'article, input' : 'main a, input';
-      if (!document.querySelector(attendu) && !(tours > 12 && document.querySelector('main a, button'))) return;
+      // Liste des messages : on attend les photos de profil, pas seulement la barre de recherche.
+      const charge = listeMessages() ? document.images.length >= 4 : document.querySelector(attendu);
+      if (!charge && !(tours > 12 && document.querySelector('main a, button, input'))) return;
       pret = true;
       versAppli({ type: 'pret' });
     }
@@ -339,7 +390,7 @@
     const cle = JSON.stringify([haut, bas]);
     if (!haut || !bas || cle === dernieresCouleurs) return;
     dernieresCouleurs = cle;
-    if (typeDePage(location.pathname) === 'accueil') {
+    if (typeDePage(location.pathname) === 'accueil' || listeMessages()) {
       document.documentElement.style.setProperty('--sr-fond', 'rgb(' + haut.join(',') + ')');
       document.documentElement.dataset.srFond = '';
     }

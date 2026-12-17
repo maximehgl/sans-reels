@@ -231,6 +231,11 @@ extension WebViewController: WKScriptMessageHandler {
         case "page":
             let page = body["page"] as? String
             canRefresh = page == "accueil" || page == "autre"
+        case "tirage": // liste des messages : le script suit le doigt
+            guard !isRefreshing, let progress = body["avance"] as? Double else { return }
+            UIView.animate(withDuration: progress == 0 ? 0.2 : 0.05) { self.refreshPill.alpha = progress }
+        case "actualiser":
+            if !isRefreshing { refreshPage() }
         case "vibration":
             (body["force"] as? String == "moyenne" ? mediumImpact : lightImpact).impactOccurred()
         case "couleurs":
