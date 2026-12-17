@@ -20,7 +20,7 @@ final class WebViewController: UIViewController {
 
     // Glisser entre les onglets
     private lazy var tabPan = UIPanGestureRecognizer(target: self, action: #selector(handleTabPan(_:)))
-    private var tab = -1
+    private var currentTab = -1
     private var touch: (previous: Bool, next: Bool, barHeight: CGFloat)?
     private var direction: CGFloat = 1 // 1 : onglet suivant, -1 : précédent
     private var neighbor: UIView? // l'onglet d'à côté, pendant le geste
@@ -154,12 +154,12 @@ final class WebViewController: UIViewController {
         webView.scrollView.panGestureRecognizer.isEnabled = false
         webView.scrollView.panGestureRecognizer.isEnabled = true
         direction = forward ? 1 : -1
-        tabImages[tab] = webView.snapshotView(afterScreenUpdates: false)
+        tabImages[currentTab] = webView.snapshotView(afterScreenUpdates: false)
 
         let page = UIView(frame: webView.frame)
         page.backgroundColor = view.backgroundColor
         page.clipsToBounds = true
-        if let image = tabImages[tab + Int(direction)] {
+        if let image = tabImages[currentTab + Int(direction)] {
             image.frame = page.bounds
             page.addSubview(image)
         }
@@ -188,7 +188,7 @@ final class WebViewController: UIViewController {
     private func finishTabSwipe() {
         guard let page = neighbor else { return }
         lightImpact.impactOccurred()
-        let target = tab + Int(direction)
+        let target = currentTab + Int(direction)
         // La page commence à changer pendant la fin de l'animation.
         webView.evaluateJavaScript("srAllerOnglet(\(target))", in: nil, in: .defaultClient)
         UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut, animations: {
@@ -345,9 +345,9 @@ extension WebViewController: WKScriptMessageHandler {
         case "page":
             let page = body["page"] as? String
             canRefresh = page == "accueil" || page == "autre"
-            tab = body["onglet"] as? Int ?? -1
+            currentTab = body["onglet"] as? Int ?? -1
             // Sur un onglet, glisser change d'onglet. Ailleurs (conversation, post…), ça revient en arrière.
-            webView.allowsBackForwardNavigationGestures = tab < 0
+            webView.allowsBackForwardNavigationGestures = currentTab < 0
         case "toucher":
             touch = (
                 previous: body["precedent"] as? Bool ?? false,
@@ -386,7 +386,7 @@ extension WebViewController: UIGestureRecognizerDelegate {
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tabPan else { return true }
-        guard tab >= 0, neighbor == nil, !isRefreshing, let touch else { return false }
+        guard currentTab >= 0, neighbor == nil, !isRefreshing, let touch else { return false }
         let velocity = tabPan.velocity(in: view)
         guard abs(velocity.x) > abs(velocity.y) * 1.4 else { return false }
         return velocity.x < 0 ? touch.next : touch.previous
